@@ -64,28 +64,24 @@ with c_btn:
     if st.button("↻ Refresh", width="stretch"):
         st.cache_data.clear()
 
+# built-in defaults (no sidebar controls)
+n_bars, view_bars, scan = 2000, 300, 50
+show_lines, show_body = False, False
+side_w, side_body = 0.08, 3
+
 with st.sidebar:
-    st.header("Chart")
-    n_bars = st.slider("Bars to load (chart TF)", 500, 5000, 2000, 250)
-    view_bars = st.slider("Bars shown", 60, 1000, 300, 20)
-    st.header("Pivots / scan")
+    st.header("Pivots")
     left = st.number_input("Pivot left bars", 1, 20, 1)
     right = st.number_input("Pivot right bars", 1, 20, 1)
-    scan = st.number_input("Scan last N chart bars", 1, 500, 30,
-                           help="Same as Pine: HTF signals / dots / A-V lines only inside the last N bars.")
     st.header("Show")
     show_labels = st.checkbox("Labels", True)
-    show_lines = st.checkbox("HTF A/V lines", True)
     show_bos = st.checkbox("BOS line", True)
     show_inv = st.checkbox("Invalidation line", True)
     show_wick = st.checkbox("High/low dots", True)
-    show_body = st.checkbox("Body A/V dots", True)
     use_oc = st.checkbox("OC rejection as a bias source (open-close level)", True)
     side_on = st.checkbox("Side candles: 7H sessions (30m / 15m chart)", False,
                           help="Previous day's New York candle + today's Asia, London and New York 7H candles, drawn on the right.")
     side_place = st.selectbox("Side candles placement", ["Inside chart", "Right panel"], disabled=not side_on)
-    side_w = st.slider("Side candles spacing (% of chart width)", 8, 35, 8, disabled=not side_on) / 100
-    side_body = st.slider("Side candle body width (chart bars)", 1, 20, 6, disabled=not side_on)
     side_ext = st.checkbox("Extend session highs / lows across the chart", False, disabled=not side_on)
     side_sweep = st.checkbox("Sweep lines on side candles (session took out the previous session's high / low)", True, disabled=not side_on)
     st.header("H4 / H2 sweeps (30m / 15m chart)")
