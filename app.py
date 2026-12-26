@@ -68,6 +68,7 @@ with c_btn:
 n_bars, view_bars, scan = 2000, 300, 50
 show_lines, show_body = False, False
 side_w, side_body = 0.08, 3
+use_oc, side_place, side_sweep = True, "Inside chart", True
 
 with st.sidebar:
     st.header("Pivots")
@@ -75,15 +76,12 @@ with st.sidebar:
     right = st.number_input("Pivot right bars", 1, 20, 1)
     st.header("Show")
     show_labels = st.checkbox("Labels", True)
-    show_bos = st.checkbox("BOS line", True)
-    show_inv = st.checkbox("Invalidation line", True)
+    show_bos = st.checkbox("BOS + invalidation lines", True)
+    show_inv = show_bos
     show_wick = st.checkbox("High/low dots", True)
-    use_oc = st.checkbox("OC rejection as a bias source (open-close level)", True)
     side_on = st.checkbox("Side candles: 7H sessions (30m / 15m chart)", False,
                           help="Previous day's New York candle + today's Asia, London and New York 7H candles, drawn on the right.")
-    side_place = st.selectbox("Side candles placement", ["Inside chart", "Right panel"], disabled=not side_on)
     side_ext = st.checkbox("Extend session highs / lows across the chart", False, disabled=not side_on)
-    side_sweep = st.checkbox("Sweep lines on side candles (session took out the previous session's high / low)", True, disabled=not side_on)
     st.header("H4 / H2 sweeps (30m / 15m chart)")
     show_htf_sweep = st.checkbox("H4 / H2 sweep markers", True)
     htf_sources = tuple(st.multiselect("Candles that count as a sweep", ["H4", "H2"], default=["H4", "H2"]))
