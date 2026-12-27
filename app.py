@@ -59,7 +59,7 @@ with c_sym:
 with c_tf:
     interval = st.segmented_control("Timeframe", TFS, default="30m", label_visibility="collapsed") or "30m"
 with c_bias:
-    bias_src = st.selectbox("Bias source", ["Daily / H4", "Weekly / Daily"], label_visibility="collapsed", help="HTF pair for the bias")
+    bias_src = st.selectbox("Bias source", ["Weekly / Daily", "Daily / H4"], label_visibility="collapsed", help="HTF pair for the bias")
 with c_btn:
     if st.button("↻ Refresh", width="stretch"):
         st.cache_data.clear()
