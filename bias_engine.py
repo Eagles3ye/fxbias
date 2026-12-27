@@ -141,6 +141,8 @@ def htf_signals(df: pd.DataFrame, L: int, R: int, use_oc: bool = True, oc_age: i
     A, V = np.full(N, np.nan), np.full(N, np.nan)
     lvlBear, lvlBull = np.full(N, np.nan), np.full(N, np.nan)
     a = v = NAN
+    aI = vI = -1
+    marks: list = []                        # (k, text, dir, level, origin_k)
     bullOC: list = []                       # [level, created_index]: two bullish candles in a row -> level below price
     bearOC: list = []
     for k in range(N):
@@ -152,12 +154,25 @@ def htf_signals(df: pd.DataFrame, L: int, R: int, use_oc: bool = True, oc_age: i
         if use_oc:
             bullOC[:] = [x for x in bullOC if k - x[1] <= oc_age and c[k] > x[0]]   # drop old / closed-through levels
             bearOC[:] = [x for x in bearOC if k - x[1] <= oc_age and c[k] < x[0]]
-            touchB = [x[0] for x in bullOC if l[k] <= x[0] < c[k]]       # wick into the level, close back above
-            touchS = [x[0] for x in bearOC if h[k] >= x[0] > c[k]]       # wick into the level, close back below
+            tB = [x for x in bullOC if l[k] <= x[0] < c[k]]              # wick into the level, close back above
+            tS = [x for x in bearOC if h[k] >= x[0] > c[k]]              # wick into the level, close back below
+            touchB, touchS = [x[0] for x in tB], [x[0] for x in tS]
             ocB[k] = bool(touchB)
             ocS[k] = bool(touchS)
+            for x in tS:
+                marks.append((k, "Bear OC rej", -1, x[0], x[2]))
+            for x in tB:
+                marks.append((k, "Bull OC rej", 1, x[0], x[2]))
             bullOC[:] = [x for x in bullOC if x[0] not in touchB]        # a level is used once
             bearOC[:] = [x for x in bearOC if x[0] not in touchS]
+        if swH[k]:
+            marks.append((k, "High Sweep", -1, h[k - 1], k - 1))
+        if swL[k]:
+            marks.append((k, "Low Sweep", 1, l[k - 1], k - 1))
+        if rejA[k]:
+            marks.append((k, "A rej", -1, a, aI))
+        if rejV[k]:
+            marks.append((k, "V rej", 1, v, vI))
         # level that produced the signal (sweeps -> the swept extreme, rejections -> the A / V / OC level)
         if swH[k]:
             lvlBear[k] = h[k - 1]
@@ -173,16 +188,16 @@ def htf_signals(df: pd.DataFrame, L: int, R: int, use_oc: bool = True, oc_age: i
             lvlBull[k] = max(touchB)
         if use_oc and k > 0:                # a new level is born when this candle and the previous one have the same colour
             if c[k] > o[k] and c[k - 1] > o[k - 1]:
-                bullOC.append([c[k - 1], k])
+                bullOC.append([c[k - 1], k, k - 1])
             if c[k] < o[k] and c[k - 1] < o[k - 1]:
-                bearOC.append([c[k - 1], k])
+                bearOC.append([c[k - 1], k, k - 1])
         if not isn(ph[k]):
-            a = ph[k]
+            a, aI = ph[k], max(k - R, 0)
         if not isn(pl[k]):
-            v = pl[k]
+            v, vI = pl[k], max(k - R, 0)
         A[k], V[k] = a, v
     return dict(swH=swH, swL=swL, rejA=rejA, rejV=rejV, ocS=ocS, ocB=ocB, lvlBear=lvlBear, lvlBull=lvlBull,
-                high=h, low=l, time=ms(df.index).astype(float), A=A, V=V)
+                high=h, low=l, time=ms(df.index).astype(float), A=A, V=V, marks=marks)
 
 
 def map_prev(t: np.ndarray, htf_open: np.ndarray, arr: np.ndarray, fill=np.nan):
@@ -198,7 +213,7 @@ def map_prev(t: np.ndarray, htf_open: np.ndarray, arr: np.ndarray, fill=np.nan):
 def mapped_sig(t: np.ndarray, frame: pd.DataFrame, L: int, R: int, use_oc: bool = True, oc_age: int = 20) -> dict:
     s = htf_signals(frame, L, R, use_oc, oc_age)
     ho = ms(frame.index)
-    m = {k: map_prev(t, ho, v, fill=(False if v.dtype == bool else np.nan)) for k, v in s.items()}
+    m = {k: map_prev(t, ho, v, fill=(False if v.dtype == bool else np.nan)) for k, v in s.items() if k != "marks"}
     for k in ("swH", "swL", "rejA", "rejV", "ocS", "ocB"):
         m[k] = np.array([bool(x) for x in m[k]])
     k = contain(t, ho)
@@ -403,6 +418,9 @@ def run(chart: pd.DataFrame, tf: str, frames: dict, P: Params) -> Result:
     htf_lbl: list = []                           # [dict(dir, ...)]
     bias_lines: list = []
     bias_lbls: list = []
+    sweep_lbls: list = []
+    sweep_lines: list = []
+    htf_lines: list = []
     lastMark = NAN
     drawn = NAN
     inv_line = inv_text = None
@@ -448,9 +466,9 @@ def run(chart: pd.DataFrame, tf: str, frames: dict, P: Params) -> Result:
                 if n0 >= N or t[n0] - ftc[k] >= lim:
                     continue
                 if sL:
-                    htf_arms.setdefault(n0, []).append((1, nm, float(fl[k])))
+                    htf_arms.setdefault(n0, []).append((1, nm, float(fl[k]), float(crl), fdf.index[k - 1]))
                 if sH:
-                    htf_arms.setdefault(n0, []).append((-1, nm, float(fh[k])))
+                    htf_arms.setdefault(n0, []).append((-1, nm, float(fh[k]), float(crh), fdf.index[k - 1]))
     cbs = {sg: dict(broke=False, brk=None, peak=NAN, peak_i=None, pb=False, pb_low=NAN, lh=NAN, lh_i=None)
            for sg in (1, -1)}
     sw_lbl_S = sw_lbl_B = None
@@ -477,24 +495,6 @@ def run(chart: pd.DataFrame, tf: str, frames: dict, P: Params) -> Result:
             if l[n] < ll:
                 ll, loT = l[n], float(t[n])
 
-        # --- HTF signal marks
-        bearSig = bool(S["swH"][n] or S["rejA"][n] or S["ocS"][n])
-        bullSig = bool(S["swL"][n] or S["rejV"][n] or S["ocB"][n])
-        dTime = S["time"][n]
-        if P.show_labels and inWin[n] and not isn(dTime) and dTime != (0 if isn(lastMark) else lastMark) \
-                and (bearSig or bullSig):
-            lastMark = dTime
-            if bearSig:
-                txt = " + ".join(x for x, f in (("High sweep", S["swH"][n]), ("A rejection", S["rejA"][n]),
-                                                ("OC rejection", S["ocS"][n])) if f)
-                htf_lbl.append(dict(dir=-1, x=to_ts(dTime if isn(pHiT) else pHiT), y=float(S["high"][n]), text=txt,
-                                    color="#ffffff", bg="#800000", up=False, size=9))
-            if bullSig:
-                txt = " + ".join(x for x, f in (("Low sweep", S["swL"][n]), ("V rejection", S["rejV"][n]),
-                                                ("OC rejection", S["ocB"][n])) if f)
-                htf_lbl.append(dict(dir=1, x=to_ts(dTime if isn(pLoT) else pLoT), y=float(S["low"][n]), text=txt,
-                                    color="#ffffff", bg="#008080", up=True, size=9))
-
         # --- BOS / invalidation drawings
         if n > 0 and stt[n - 1] == 2 and inv_line is not None:
             inv_line["x1"] = T[n]
@@ -509,6 +509,10 @@ def run(chart: pd.DataFrame, tf: str, frames: dict, P: Params) -> Result:
             if P.show_bos:
                 bias_lines.append(dict(x0=to_ts(lT_[n]), x1=T[n], y=float(uL[n]), color="#f23645" if bear else "#089981",
                                        dash="solid", width=2))
+            if P.show_bos and not isn(srcL[n]) and not isn(srcT[n]) and _lvl_name(str(src[n])) == "broken level":   # flips only; other sources are drawn as HTF marks
+                bias_lines.append(dict(x0=to_ts(srcT[n]), x1=T[n], y=float(srcL[n]), color="#ff9800", dash="dot", width=2))
+                bias_lbls.append(dict(x=to_ts(srcT[n]), y=float(srcL[n]), text=f"HTF {_lvl_name(str(src[n]))}", color="#ff9800",
+                                      bg=None, up=None, size=9, left=True))
             inv_line = inv_text = None
             if P.show_inv:
                 inv_line = dict(x0=to_ts(iT[n]), x1=T[n], y=float(uI[n]), color="#787b86", dash="dash", width=2)
@@ -545,16 +549,32 @@ def run(chart: pd.DataFrame, tf: str, frames: dict, P: Params) -> Result:
         # --- bias direction flags
         allowS, allowB = stt[n] == 2 and dr[n] == -1, stt[n] == 2 and dr[n] == 1
 
-        # --- H4 / H2 candle sweep markers (bias direction only)
+        # --- H4 / H2 candle sweep lines (bias direction only): swept level, from the swept candle to the sweep candle
         if tf in SESSION_TFS and P.show_htf_sweep:
-            for dd, nm, ext in htf_arms.get(n, []):
+            for dd, nm, ext, slvl, x0 in htf_arms.get(n, []):
                 if (dd == 1 and allowB) or (dd == -1 and allowS):
-                    bias_lbls.append(dict(x=T[n], y=l[n] if dd == 1 else h[n], text=f"{nm} sweep",
-                                          color="#089981" if dd == 1 else "#f23645", bg="rgba(41,98,255,0.25)",
-                                          up=(dd == 1), size=9))
+                    col = "#089981" if dd == 1 else "#f23645"
+                    sweep_lines.append(dict(x0=x0, x1=T[n], y=slvl, color=col, dash="solid", width=2))
+                    sweep_lbls.append(dict(x=T[n], y=slvl, text=f"{nm} sweep", color=col, bg=None, up=None, size=10, left=True))
 
-    R.lines = bias_lines
-    R.labels = htf_lbl + bias_lbls
+    # --- HTF source marks: line at the level from its origin candle to the signal candle's close, label at the end
+    if P.show_labels:
+        hs = htf_signals(htf_df, L, Rr, P.use_oc, P.oc_age)
+        ho_ms = ms(htf_df.index)
+        stp = int(STEP.get(htf_name, pd.Timedelta(days=92)) / pd.Timedelta(milliseconds=1))
+        close_ms = np.r_[ho_ms[1:], ho_ms[-1] + stp]
+        win_t = t[max(N - P.scan_bars, 0)]
+        cdir = int(dr[-1]) if stt[-1] == 2 else 0
+        for k, txt, d, lvl, org in hs["marks"]:
+            if close_ms[k] < win_t or (cdir and d != cdir):
+                continue
+            col = "#089981" if d == 1 else "#f23645"
+            x1 = to_ts(float(close_ms[k]))
+            htf_lines.append(dict(x0=to_ts(float(ho_ms[org])), x1=x1, y=float(lvl), color=col, dash="solid", width=2))
+            htf_lbl.append(dict(dir=d, x=x1, y=float(lvl), text=txt, color=col, bg=None, up=None, size=10, left=True))
+
+    R.lines = htf_lines + sweep_lines + bias_lines
+    R.labels = htf_lbl + bias_lbls + sweep_lbls
 
     # --- dots (pivot is shown only if the bar that confirms it is inside the scan window)
     for kind, arr, show in (("wick_hi", pivot_high(h, L, Rr), P.show_wick), ("wick_lo", pivot_low(l, L, Rr), P.show_wick),
