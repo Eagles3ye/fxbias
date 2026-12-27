@@ -524,6 +524,17 @@ def run(chart: pd.DataFrame, tf: str, frames: dict, P: Params) -> Result:
                 bias_lbls.append(dict(x=T[n], y=l[n] if bear else h[n], text="Bear BOS" if bear else "Bull BOS",
                                       color="#ffffff", bg="#f23645" if bear else "#089981", up=bear, size=9))
 
+        # --- H2 / H4 chart: candle sweep in the bias direction (after the BOS confirmed), as in the original script
+        confOk = (not isn(cT[n])) and stt[n] == 2
+        if tf in ("2h", "4h") and P.show_htf_sweep and n >= 2 and confOk and t[n - 1] >= cT[n]:
+            nm = "H4" if tf == "4h" else "H2"
+            if dr[n] == -1 and h[n - 1] > h[n - 2] and c[n - 1] < h[n - 2] and h[n] < h[n - 1]:
+                sweep_lines.append(dict(x0=T[n - 2], x1=T[n], y=float(h[n - 2]), color="#f23645", dash="solid", width=2))
+                sweep_lbls.append(dict(x=T[n], y=float(h[n - 2]), text=f"{nm} sweep", color="#f23645", bg=None, up=None, size=10, left=True))
+            if dr[n] == 1 and l[n - 1] < l[n - 2] and c[n - 1] > l[n - 2] and l[n] > l[n - 1]:
+                sweep_lines.append(dict(x0=T[n - 2], x1=T[n], y=float(l[n - 2]), color="#089981", dash="solid", width=2))
+                sweep_lbls.append(dict(x=T[n], y=float(l[n - 2]), text=f"{nm} sweep", color="#089981", bg=None, up=None, size=10, left=True))
+
         # --- sessions
         newA = inA[n] and not (n > 0 and inA[n - 1])
         newL = inL[n] and not (n > 0 and inL[n - 1])
