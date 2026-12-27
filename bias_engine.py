@@ -509,10 +509,6 @@ def run(chart: pd.DataFrame, tf: str, frames: dict, P: Params) -> Result:
             if P.show_bos:
                 bias_lines.append(dict(x0=to_ts(lT_[n]), x1=T[n], y=float(uL[n]), color="#f23645" if bear else "#089981",
                                        dash="solid", width=2))
-            if P.show_bos and not isn(srcL[n]) and not isn(srcT[n]) and _lvl_name(str(src[n])) == "broken level":   # flips only; other sources are drawn as HTF marks
-                bias_lines.append(dict(x0=to_ts(srcT[n]), x1=T[n], y=float(srcL[n]), color="#ff9800", dash="dot", width=2))
-                bias_lbls.append(dict(x=to_ts(srcT[n]), y=float(srcL[n]), text=f"HTF {_lvl_name(str(src[n]))}", color="#ff9800",
-                                      bg=None, up=None, size=9, left=True))
             inv_line = inv_text = None
             if P.show_inv:
                 inv_line = dict(x0=to_ts(iT[n]), x1=T[n], y=float(uI[n]), color="#787b86", dash="dash", width=2)
@@ -568,20 +564,18 @@ def run(chart: pd.DataFrame, tf: str, frames: dict, P: Params) -> Result:
                     sweep_lines.append(dict(x0=x0, x1=T[n], y=slvl, color=col, dash="solid", width=2))
                     sweep_lbls.append(dict(x=T[n], y=slvl, text=f"{nm} sweep", color=col, bg=None, up=None, size=10, left=True))
 
-    # --- HTF source marks: line at the level from its origin candle to the signal candle's close, label at the end
-    if P.show_labels:
-        hs = htf_signals(htf_df, L, Rr, P.use_oc, P.oc_age)
-        ho_ms = ms(htf_df.index)
-        stp = int(STEP.get(htf_name, pd.Timedelta(days=92)) / pd.Timedelta(milliseconds=1))
-        close_ms = np.r_[ho_ms[1:], ho_ms[-1] + stp]
-        win_t = t[max(N - P.scan_bars, 0)]
-        cdir = int(dr[-1]) if stt[-1] == 2 else 0
+    # --- source marks (sweep / A-V rejection / OC rejection): drawn ONLY on the timeframe whose candles produced them.
+    #     Daily chart -> daily signals, weekly chart -> weekly signals, monthly chart -> monthly signals.
+    #     Lower charts (15m / 30m / 2h / 4h) show just the BOS, the invalid level and the H4 / H2 sweep lines.
+    if P.show_labels and tf in ("1d", "1w", "1M"):
+        hs = htf_signals(chart, L, Rr, P.use_oc, P.oc_age)
+        close_ms = np.r_[t[1:], t[-1] + int(step_c / pd.Timedelta(milliseconds=1))]
         for k, txt, d, lvl, org in hs["marks"]:
-            if close_ms[k] < win_t or (cdir and d != cdir):
+            if k < N - P.scan_bars:
                 continue
             col = "#089981" if d == 1 else "#f23645"
             x1 = to_ts(float(close_ms[k]))
-            htf_lines.append(dict(x0=to_ts(float(ho_ms[org])), x1=x1, y=float(lvl), color=col, dash="solid", width=2))
+            htf_lines.append(dict(x0=to_ts(float(t[org])), x1=x1, y=float(lvl), color=col, dash="solid", width=2))
             htf_lbl.append(dict(dir=d, x=x1, y=float(lvl), text=txt, color=col, bg=None, up=None, size=10, left=True))
 
     R.lines = htf_lines + sweep_lines + bias_lines
