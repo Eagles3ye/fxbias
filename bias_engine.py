@@ -100,6 +100,13 @@ def ms(idx) -> np.ndarray:
     return ((pd.DatetimeIndex(idx) - pd.Timestamp(0, tz="UTC")) // pd.Timedelta(milliseconds=1)).to_numpy("int64")
 
 
+_FADE = {"#f23645": "rgba(242,54,69,0.35)", "#089981": "rgba(8,153,129,0.35)", "#787b86": "rgba(120,123,134,0.35)"}
+
+
+def _fade(col):
+    return _FADE.get(col, col)
+
+
 def to_ts(v) -> pd.Timestamp:
     return pd.Timestamp(int(v), unit="ms", tz="UTC")
 
@@ -418,6 +425,7 @@ def run(chart: pd.DataFrame, tf: str, frames: dict, P: Params) -> Result:
     htf_lbl: list = []                           # [dict(dir, ...)]
     bias_lines: list = []
     bias_lbls: list = []
+    hist: list = []                 # faded BOS / invalid drawings of earlier confirmations
     sweep_lbls: list = []
     sweep_lines: list = []
     htf_lines: list = []
@@ -503,8 +511,10 @@ def run(chart: pd.DataFrame, tf: str, frames: dict, P: Params) -> Result:
         if newConf and stt[n] == 2:
             drawn = cT[n]
             bear = dr[n] == -1
-            bias_lines.clear()
-            bias_lbls.clear()
+            hist.append(([dict(x, color=_fade(x["color"])) for x in bias_lines],
+                         [dict(x, color=_fade(x["color"]), bg=(_fade(x["bg"]) if x.get("bg") else x.get("bg"))) for x in bias_lbls]))
+            del hist[:-4]                               # keep the last 4 earlier confirmations
+            bias_lines, bias_lbls = [], []
             htf_lbl[:] = [x for x in htf_lbl if x["dir"] != (1 if bear else -1)]
             if P.show_bos:
                 bias_lines.append(dict(x0=to_ts(lT_[n]), x1=T[n], y=float(uL[n]), color="#f23645" if bear else "#089981",
@@ -520,16 +530,21 @@ def run(chart: pd.DataFrame, tf: str, frames: dict, P: Params) -> Result:
                 bias_lbls.append(dict(x=T[n], y=l[n] if bear else h[n], text="Bear BOS" if bear else "Bull BOS",
                                       color="#ffffff", bg="#f23645" if bear else "#089981", up=bear, size=9))
 
-        # --- H2 / H4 chart: candle sweep in the bias direction (after the BOS confirmed), as in the original script
-        confOk = (not isn(cT[n])) and stt[n] == 2
-        if tf in ("2h", "4h") and P.show_htf_sweep and n >= 2 and confOk and t[n - 1] >= cT[n]:
+        # --- H2 / H4 chart: candle sweep in the bias direction. Coloured when the BOS was already confirmed,
+        #     grey ("pre-BOS") when the bias is known but the BOS had not confirmed yet.
+        confOk = (not isn(cT[n])) and stt[n] == 2 and t[n - 1] >= cT[n] if n >= 1 else False
+        if tf in ("2h", "4h") and P.show_htf_sweep and n >= 2 and dr[n] != 0:
             nm = "H4" if tf == "4h" else "H2"
+            lvl = None
             if dr[n] == -1 and h[n - 1] > h[n - 2] and c[n - 1] < h[n - 2] and h[n] < h[n - 1]:
-                sweep_lines.append(dict(x0=T[n - 2], x1=T[n], y=float(h[n - 2]), color="#f23645", dash="solid", width=2))
-                sweep_lbls.append(dict(x=T[n], y=float(h[n - 2]), text=f"{nm} sweep", color="#f23645", bg=None, up=None, size=10, left=True))
+                lvl, col = float(h[n - 2]), "#f23645"
             if dr[n] == 1 and l[n - 1] < l[n - 2] and c[n - 1] > l[n - 2] and l[n] > l[n - 1]:
-                sweep_lines.append(dict(x0=T[n - 2], x1=T[n], y=float(l[n - 2]), color="#089981", dash="solid", width=2))
-                sweep_lbls.append(dict(x=T[n], y=float(l[n - 2]), text=f"{nm} sweep", color="#089981", bg=None, up=None, size=10, left=True))
+                lvl, col = float(l[n - 2]), "#089981"
+            if lvl is not None:
+                txt = f"{nm} sweep" if confOk else f"{nm} sweep · pre-BOS"
+                col = col if confOk else "#787b86"
+                sweep_lines.append(dict(x0=T[n - 2], x1=T[n], y=lvl, color=col, dash="solid" if confOk else "dot", width=2))
+                sweep_lbls.append(dict(x=T[n], y=lvl, text=txt, color=col, bg=None, up=None, size=10, left=True))
 
         # --- sessions
         newA = inA[n] and not (n > 0 and inA[n - 1])
@@ -556,13 +571,16 @@ def run(chart: pd.DataFrame, tf: str, frames: dict, P: Params) -> Result:
         # --- bias direction flags
         allowS, allowB = stt[n] == 2 and dr[n] == -1, stt[n] == 2 and dr[n] == 1
 
-        # --- H4 / H2 candle sweep lines (bias direction only): swept level, from the swept candle to the sweep candle
-        if tf in SESSION_TFS and P.show_htf_sweep:
+        # --- H4 / H2 candle sweep lines in the bias direction: coloured after the BOS confirmed, grey before it
+        if tf in SESSION_TFS and P.show_htf_sweep and dr[n] != 0:
             for dd, nm, ext, slvl, x0 in htf_arms.get(n, []):
-                if (dd == 1 and allowB) or (dd == -1 and allowS):
-                    col = "#089981" if dd == 1 else "#f23645"
-                    sweep_lines.append(dict(x0=x0, x1=T[n], y=slvl, color=col, dash="solid", width=2))
-                    sweep_lbls.append(dict(x=T[n], y=slvl, text=f"{nm} sweep", color=col, bg=None, up=None, size=10, left=True))
+                if dd != dr[n]:
+                    continue
+                ok = stt[n] == 2
+                col = ("#089981" if dd == 1 else "#f23645") if ok else "#787b86"
+                sweep_lines.append(dict(x0=x0, x1=T[n], y=slvl, color=col, dash="solid" if ok else "dot", width=2))
+                sweep_lbls.append(dict(x=T[n], y=slvl, text=f"{nm} sweep" if ok else f"{nm} sweep · pre-BOS", color=col,
+                                       bg=None, up=None, size=10, left=True))
 
     # --- source marks (sweep / A-V rejection / OC rejection): drawn ONLY on the timeframe whose candles produced them.
     #     Daily chart -> daily signals, weekly chart -> weekly signals, monthly chart -> monthly signals.
@@ -570,16 +588,18 @@ def run(chart: pd.DataFrame, tf: str, frames: dict, P: Params) -> Result:
     if P.show_labels and tf in ("1d", "1w", "1M"):
         hs = htf_signals(chart, L, Rr, P.use_oc, P.oc_age)
         close_ms = np.r_[t[1:], t[-1] + int(step_c / pd.Timedelta(milliseconds=1))]
-        for k, txt, d, lvl, org in hs["marks"]:
-            if k < N - P.scan_bars:
-                continue
+        now_ms = pd.Timestamp.now(tz="UTC").value // 10 ** 6
+        closed = [m for m in hs["marks"] if close_ms[m[0]] <= now_ms]        # the running candle does not count
+        for k, txt, d, lvl, org in closed[-5:]:                              # only the 5 newest marks
             col = "#089981" if d == 1 else "#f23645"
             x1 = to_ts(float(close_ms[k]))
             htf_lines.append(dict(x0=to_ts(float(t[org])), x1=x1, y=float(lvl), color=col, dash="solid", width=2))
             htf_lbl.append(dict(dir=d, x=x1, y=float(lvl), text=txt, color=col, bg=None, up=None, size=10, left=True))
 
-    R.lines = htf_lines + sweep_lines + bias_lines
-    R.labels = htf_lbl + bias_lbls + sweep_lbls
+    hl = [x for hh_ in hist for x in hh_[0]]
+    hb = [x for hh_ in hist for x in hh_[1]]
+    R.lines = hl + htf_lines + sweep_lines + bias_lines
+    R.labels = hb + htf_lbl + bias_lbls + sweep_lbls
 
     # --- dots (pivot is shown only if the bar that confirms it is inside the scan window)
     for kind, arr, show in (("wick_hi", pivot_high(h, L, Rr), P.show_wick), ("wick_lo", pivot_low(l, L, Rr), P.show_wick),
