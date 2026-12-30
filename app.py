@@ -19,7 +19,7 @@ st.markdown(ui.CSS, unsafe_allow_html=True)
 
 TFS = ["15m", "30m", "2h", "4h", "1d", "1w", "1M"]
 TZS = ["Asia/Kolkata", "Asia/Dubai", "America/New_York", "UTC", "Europe/London", "Asia/Tokyo"]
-MARKETS = ["twelve:EUR/USD", "twelve:GBP/USD", "twelve:NZD/USD", "PAXGUSDT", "BTCUSDT", "ETHUSDT", "Custom…"]
+MARKETS = ["twelve:XAU/USD", "twelve:USD/CHF", "twelve:USD/JPY", "twelve:EUR/USD", "twelve:GBP/USD", "twelve:NZD/USD", "PAXGUSDT", "BTCUSDT", "ETHUSDT", "Custom…"]
 BOXC = {"ASIA": "#787b86", "LONDON": "#2962ff", "NEW YORK": "#089981"}
 DOTC = {"wick_hi": "#ff9800", "wick_lo": "#2962ff", "body_hi": "#9c27b0", "body_lo": "#089981"}
 
@@ -85,9 +85,9 @@ with st.sidebar:
     side_ext = st.checkbox("Extend session highs / lows across the chart", False, disabled=not side_on)
     st.header("H4 / H2 sweeps (30m / 15m chart)")
     show_htf_sweep = st.checkbox("H4 / H2 sweep markers", True)
-    htf_sources = tuple(st.multiselect("Candles that count as a sweep", ["H4", "H2"], default=["H4", "H2"]))
+    htf_sources = tuple(st.multiselect("Candles that count as a sweep", ["H4", "H2"], default=["H4"]))
     ny_clock = st.checkbox("Follow New York clock", False)
-    lon_only = st.checkbox("New York checks London only", True)
+    lon_only = st.checkbox("New York checks London only", False)
     tz = st.selectbox("Display timezone", TZS, index=0)
 
 P = be.Params(left=int(left), right=int(right), scan_bars=int(scan), show_labels=show_labels, show_lines=show_lines,
