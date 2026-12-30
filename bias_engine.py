@@ -59,6 +59,8 @@ class Params:
     sl_buf: float = 0.0
     show_sess_inv: bool = True     # 7H session 50% invalidation lines (from the 7H Session Profile script)
     htf_sources: tuple = ("H4", "H2")   # which closed HTF candles count as a sweep: "H4", "H2"
+    show_entries: bool = False     # lite entry layer (entries.py): session / H4 sweep -> CISD, graded, SL/TP
+    e_rr: float = 2.0
     show_htf_sweep: bool = True    # reversal: a closed H4 / H2 candle sweeps the previous one -> 15m/30m CISD entry
     show_cont: bool = True         # continuation entries: break of a swing -> pullback sweep -> CISD (bias already confirmed)
     cont_mode: str = "break"       # "break": swing break -> pullback -> close above the last lower high (no sweep / CISD)
@@ -93,6 +95,7 @@ class Result:
     table: list = field(default_factory=list)      # (key, value, colour-key)
     entries: list = field(default_factory=list)    # dict(i,time,kind,text)
     info: dict = field(default_factory=dict)
+    stats: dict = None
 
 
 # ---------------------------------------------------------------------------- helpers
@@ -439,6 +442,8 @@ def run(chart: pd.DataFrame, tf: str, frames: dict, P: Params) -> Result:
     mins = (loc.hour * 60 + loc.minute).to_numpy()
     sa, sl_, sn = ("1900-0200", "0200-0900", "0900-1600") if P.ny_clock else ("0430-1130", "1130-1830", "1830-0130")
     inA, inL, inN = (_in(mins, *_sess(s)) for s in (sa, sl_, sn))
+    refH_a, refL_a = np.full(N, np.nan), np.full(N, np.nan)
+    sid_a = np.where(inA, 1, np.where(inL, 2, np.where(inN, 3, 0)))
     aH = aL = lH = lL = nH = nL = NAN
     box = None
     # 7H session 50% invalidation (port of the 7H Session Profile script)
@@ -567,6 +572,7 @@ def run(chart: pd.DataFrame, tf: str, frames: dict, P: Params) -> Result:
             return NAN if isn(a) or isn(b) else min(a, b)
         refH = nH if inA[n] else aH if inL[n] else ((lH if P.lon_only else mx(aH, lH)) if inN[n] else lH)
         refL = nL if inA[n] else aL if inL[n] else ((lL if P.lon_only else mn(aL, lL)) if inN[n] else lL)
+        refH_a[n], refL_a[n] = refH, refL
 
         # --- bias direction flags
         allowS, allowB = stt[n] == 2 and dr[n] == -1, stt[n] == 2 and dr[n] == 1
@@ -595,6 +601,55 @@ def run(chart: pd.DataFrame, tf: str, frames: dict, P: Params) -> Result:
             x1 = to_ts(float(close_ms[k]))
             htf_lines.append(dict(x0=to_ts(float(t[org])), x1=x1, y=float(lvl), color=col, dash="solid", width=2))
             htf_lbl.append(dict(dir=d, x=x1, y=float(lvl), text=txt, color=col, bg=None, up=None, size=10, left=True))
+
+    # --- entry layer (15m / 30m): one "last" and one "today" entry are drawn, the dashboard cards carry the details
+    R.stats = None
+    ent_rows = []
+    if P.show_entries and tf in SESSION_TFS:
+        import entries as EN
+        ents, skips = EN.find(chart, step_c, dr, stt, cT, refH_a, refL_a, sid_a, frames.get("4h"), rr=P.e_rr)
+        R.entries = ents
+        R.stats = EN.daily_stats(ents, T)
+        dk = EN.day_keys(T)
+        today_k = int(dk[-1])
+        today_e = [e for e in ents if e["day"] == today_k]
+        prior_e = [e for e in ents if e["day"] < today_k]
+        shown = ([prior_e[-1]] if prior_e else []) + ([today_e[-1]] if today_e else [])
+        for e in shown:
+            buy = e["dir"] == 1
+            col = "#089981" if buy else "#f23645"
+            x0 = T[e["i"]]
+            x1 = T[e["exit_i"]] if e["exit_i"] is not None else T[min(e["i"] + 12, N - 1)]
+            htf_lines.append(dict(x0=x0, x1=x1, y=e["sl"], color="#f23645", dash="dot", width=1))
+            htf_lines.append(dict(x0=x0, x1=x1, y=e["tp"], color="#089981", dash="dot", width=1))
+            htf_lbl.append(dict(dir=e["dir"], x=x0, y=l[e["i"]] if buy else h[e["i"]], text=f"{'BUY' if buy else 'SELL'} {e['grade']}",
+                                color="#ffffff", bg=col, up=buy, size=10))
+            htf_lbl.append(dict(dir=e["dir"], x=x1, y=e["sl"], text="SL" + (" hit" if e["outcome"] == "SL" else ""), color="#f23645",
+                                bg=None, up=None, size=9, left=True))
+            htf_lbl.append(dict(dir=e["dir"], x=x1, y=e["tp"], text="TP" + (" hit" if e["outcome"] == "TP" else ""), color="#089981",
+                                bg=None, up=None, size=9, left=True))
+        for sk in [s_ for s_ in skips if dk[s_["i"]] == today_k][-3:]:           # greyed setups of today
+            htf_lbl.append(dict(dir=sk["dir"], x=T[sk["i"]], y=sk["y"], text=f"skipped: {sk['reason']}", color="#787b86",
+                                bg=None, up=None, size=9, left=True))
+
+        def _fmt(e):
+            if e is None:
+                return None
+            buy = e["dir"] == 1
+            tm = e["time"].tz_convert(P.tz).strftime("%d %b %H:%M")
+            out = {"TP": "TP hit", "SL": "SL hit", "OPEN": "running"}[e["outcome"]]
+            fp = lambda v: f"{v:,.2f}" if abs(v) >= 1000 else f"{v:.3f}" if abs(v) >= 10 else f"{v:.5f}"
+            return [(f"{'BUY' if buy else 'SELL'} {e['grade']}  ·  {e['kind']}  ·  {tm}", "bull" if buy else "bear"),
+                    (f"entry {fp(e['entry'])}  SL {fp(e['sl'])}  TP {fp(e['tp'])}", "dim"),
+                    (out, "bull" if e["outcome"] == "TP" else "bear" if e["outcome"] == "SL" else "act")]
+        ent_rows = [("Last entry", _fmt(prior_e[-1] if prior_e else None) or "-", "dim"),
+                    ("Today", _fmt(today_e[-1]) if today_e else "no entry yet", "dim")]
+
+    # --- C1..C6 tags on the 4h chart (position of the candle inside the 17:00 New York trading day)
+    if P.show_entries and tf == "4h":
+        nyh = (T.tz_convert("America/New_York").hour.to_numpy() - 17) % 24 // 4 + 1
+        for n in range(max(N - 120, 0), N):
+            htf_lbl.append(dict(dir=0, x=T[n], y=l[n], text=f"C{int(nyh[n])}", color="#787b86", bg=None, up=True, size=9))
 
     hl = [x for hh_ in hist for x in hh_[0]]
     hb = [x for hh_ in hist for x in hh_[1]]
@@ -633,5 +688,6 @@ def run(chart: pd.DataFrame, tf: str, frames: dict, P: Params) -> Result:
         ("Bias", side + status, "bull" if d_ == 1 else "bear" if d_ == -1 else "dim"),
         ("HTF / LTF", pair, "dim"),
     ]
+    R.table += ent_rows
     R.info = dict(dir=d_, state=s_, n=N)
     return R
