@@ -1,0 +1,41 @@
+name: entry-backtest
+
+on:
+  workflow_dispatch:
+    inputs:
+      symbol:
+        description: "Market, e.g. BTCUSDT, PAXGUSDT, twelve:EUR/USD"
+        default: "BTCUSDT"
+      timeframe:
+        description: "Entry timeframe (15m or 30m)"
+        default: "30m"
+      bars:
+        description: "Bars to load (2000 of 30m is about 6 weeks)"
+        default: "2000"
+      bias:
+        description: "wd = Weekly/Daily bias, d4 = Daily/H4 bias"
+        default: "wd"
+
+permissions:
+  contents: read
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pandas numpy requests
+      - name: Run backtest
+        env:
+          TWELVE_KEY: ${{ secrets.TWELVE_KEY }}
+        run: |
+          python backtest.py "${{ inputs.symbol }}" "${{ inputs.timeframe }}" "${{ inputs.bars }}" "${{ inputs.bias }}" | tee result.txt
+          { echo '### Entry backtest: ${{ inputs.symbol }} ${{ inputs.timeframe }} (${{ inputs.bias }})'; echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backtest-result
+          path: result.txt
