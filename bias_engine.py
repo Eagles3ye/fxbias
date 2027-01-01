@@ -61,6 +61,10 @@ class Params:
     htf_sources: tuple = ("H4", "H2")   # which closed HTF candles count as a sweep: "H4", "H2"
     show_entries: bool = False     # lite entry layer (entries.py): session / H4 sweep -> CISD, graded, SL/TP
     e_rr: float = 2.0
+    show_pd: bool = False          # premium/discount levels 0 / 0.5 / 1 of the latest swing legs (pdzone.py)
+    pd_left: int = 10
+    pd_keep: int = 2
+    pd_min_leg: float = None       # None = auto: 40 price points if price >= 100, else 0.5 % of price
     show_htf_sweep: bool = True    # reversal: a closed H4 / H2 candle sweeps the previous one -> 15m/30m CISD entry
     show_cont: bool = True         # continuation entries: break of a swing -> pullback sweep -> CISD (bias already confirmed)
     cont_mode: str = "break"       # "break": swing break -> pullback -> close above the last lower high (no sweep / CISD)
@@ -96,6 +100,7 @@ class Result:
     entries: list = field(default_factory=list)    # dict(i,time,kind,text)
     info: dict = field(default_factory=dict)
     stats: dict = None
+    pd: dict = None
 
 
 # ---------------------------------------------------------------------------- helpers
@@ -610,6 +615,14 @@ def run(chart: pd.DataFrame, tf: str, frames: dict, P: Params) -> Result:
         ents, skips = EN.find(chart, step_c, dr, stt, cT, refH_a, refL_a, sid_a, frames.get("4h"), rr=P.e_rr)
         R.entries = ents
         R.stats = EN.daily_stats(ents, T)
+        R.stats["breakdown"] = EN.breakdown(ents)
+        gate = []                                           # does the bias gate help at all?
+        for m, lab in (("with", "WITH bias (the real rule)"), ("any", "bias ignored (both directions)"),
+                       ("against", "AGAINST bias")):
+            es_m = ents if m == "with" else EN.find(chart, step_c, dr, stt, cT, refH_a, refL_a, sid_a, frames.get("4h"),
+                                                    rr=P.e_rr, mode=m)[0]
+            gate.append(EN._row(lab, es_m))
+        R.stats["gate"] = gate
         dk = EN.day_keys(T)
         today_k = int(dk[-1])
         today_e = [e for e in ents if e["day"] == today_k]
@@ -644,6 +657,31 @@ def run(chart: pd.DataFrame, tf: str, frames: dict, P: Params) -> Result:
                     (out, "bull" if e["outcome"] == "TP" else "bear" if e["outcome"] == "SL" else "act")]
         ent_rows = [("Last entry", _fmt(prior_e[-1] if prior_e else None) or "-", "dim"),
                     ("Today", _fmt(today_e[-1]) if today_e else "no entry yet", "dim")]
+
+    # --- premium / discount levels (port of "Discount/Premium OTE Levels"): legs found on the 4h bars
+    if P.show_pd and tf in ("15m", "30m", "4h"):
+        import pdzone as PZ
+        pdf = chart if tf == "4h" else frames.get("4h")
+        if pdf is not None and len(pdf) > P.pd_left + 5:
+            legs_v, cur_pd = PZ.legs_on_bars(pdf["open"].to_numpy(float), pdf["high"].to_numpy(float), pdf["low"].to_numpy(float),
+                                              pdf["close"].to_numpy(float), left=P.pd_left, min_leg=P.pd_min_leg, keep=P.pd_keep)
+            fpd = lambda v: f"{v:,.2f}" if abs(v) >= 1000 else f"{v:.3f}" if abs(v) >= 10 else f"{v:.5f}"
+            for gi, g in enumerate(legs_v):
+                latest = gi == len(legs_v) - 1
+                x0 = pdf.index[g["s"]]
+                x1 = T[-1] if latest else pdf.index[min(g["e"], len(pdf) - 1)]
+                size = g["high"] - g["low"]
+                for lv, nm_, dash in ((0.0, "0", "solid"), (0.5, "0.5", "dash"), (1.0, "1", "solid")):
+                    y = g["low"] + size * lv
+                    htf_lines.append(dict(x0=x0, x1=x1, y=y, color="#b2b5be", dash=dash, width=1))
+                    htf_lbl.append(dict(dir=0, x=x1, y=y, text=f"{nm_} ({fpd(y)})", color="#b2b5be", bg=None, up=None, size=9, left=True))
+            if legs_v:
+                g = legs_v[-1]
+                zone = PZ.zone_of(float(c[-1]), g["low"], g["high"])
+                ent_rows.append(("Premium / discount", [(f"1  {fpd(g['high'])}   0.5  {fpd((g['high'] + g['low']) / 2)}   0  {fpd(g['low'])}", "dim"),
+                                                        (("UP leg" if g["bull"] else "DOWN leg") + " · " + zone,
+                                                         "bull" if zone.startswith("DISCOUNT") else "bear" if zone.startswith("PREMIUM") else "dim")], "dim"))
+            R.pd = dict(legs=legs_v)
 
     # --- C1..C6 tags on the 4h chart (position of the candle inside the 17:00 New York trading day)
     if P.show_entries and tf == "4h":
