@@ -25,7 +25,7 @@ def auto_min_leg(price: float) -> float:
     return 40.0 if price >= 100 else price * 0.005
 
 
-def legs_on_bars(o, h, l, c, left=10, min_leg=None, keep=2):
+def legs_on_bars(o, h, l, c, left=10, min_leg=None, keep=2, anchor=True):
     """Returns (visible_legs_at_last_bar, per_bar_current_leg).
 
     leg = dict(s=start bar index, e=end bar index, bull=bool, low=float, high=float)
@@ -44,6 +44,22 @@ def legs_on_bars(o, h, l, c, left=10, min_leg=None, keep=2):
     lows: list = []
     cur_lo, cur_hi, cur_s = np.full(N, NAN), np.full(N, NAN), np.full(N, NAN)
     cur_bull = np.zeros(N, dtype=int)
+
+    def anch(g):
+        """Display only (the leg bookkeeping below is untouched): 0 / 1 sit on the lowest low / highest high between the
+        two swings of the leg, which is where TradingView draws them and where a trader draws them by hand."""
+        if not anchor:
+            return g
+        a, b = sorted((max(int(g["s"]), 0), min(int(g["e"]), N - 1)))
+        if b < a:
+            return g
+        il, ih = a + int(np.argmin(l[a:b + 1])), a + int(np.argmax(h[a:b + 1]))
+        if l[il] >= g["low"] and h[ih] <= g["high"]:
+            return g
+        out = dict(g)
+        out["low"], out["high"] = min(g["low"], float(l[il])), max(g["high"], float(h[ih]))
+        out["s"], out["e"] = min(il, ih), max(il, ih)
+        return out
 
     def new_leg(s, e, bull, lo, hi):
         return dict(s=s, e=e, bull=bull, low=lo, high=hi, shown=True)
@@ -123,9 +139,9 @@ def legs_on_bars(o, h, l, c, left=10, min_leg=None, keep=2):
                         legs[-(keep + 1)]["shown"] = False    # the indicator only deletes the drawing of that leg
         vis = [g for g in legs if g["shown"]]
         if vis:
-            g = vis[-1]
+            g = anch(vis[-1])
             cur_lo[i], cur_hi[i], cur_s[i], cur_bull[i] = g["low"], g["high"], g["s"], 1 if g["bull"] else -1
-    return [g for g in legs if g["shown"]][-keep:], dict(lo=cur_lo, hi=cur_hi, s=cur_s, bull=cur_bull)
+    return [anch(g) for g in legs if g["shown"]][-keep:], dict(lo=cur_lo, hi=cur_hi, s=cur_s, bull=cur_bull)
 
 
 def zone_of(price: float, lo: float, hi: float) -> str:
