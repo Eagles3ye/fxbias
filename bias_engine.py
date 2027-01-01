@@ -61,6 +61,7 @@ class Params:
     htf_sources: tuple = ("H4", "H2")   # which closed HTF candles count as a sweep: "H4", "H2"
     show_entries: bool = False     # lite entry layer (entries.py): session / H4 sweep -> CISD, graded, SL/TP
     e_rr: float = 2.0
+    e_sess: bool = False           # also use the 15m/30m session sweeps as triggers (default: H4 sweeps only)
     show_pd: bool = False          # premium/discount levels 0 / 0.5 / 1 of the latest swing legs (pdzone.py)
     pd_left: int = 10
     pd_keep: int = 2
@@ -485,6 +486,9 @@ def run(chart: pd.DataFrame, tf: str, frames: dict, P: Params) -> Result:
                 crh, crl, bull_bar = fh[k - 1], fl[k - 1], fc[k] > fo[k]
                 sH = fh[k] > crh and ((fc[k] < crh) if bull_bar else (fo[k] < crh))   # Pine CRT sweep rule
                 sL = fl[k] < crl and ((fo[k] > crl) if bull_bar else (fc[k] > crl))
+                if k + 1 < len(fdf):                                      # same rule as the 4h chart: the next candle (C3)
+                    sH = sH and fh[k + 1] < fh[k]                         # must not take the sweeper's extreme
+                    sL = sL and fl[k + 1] > fl[k]
                 if not (sH or sL):
                     continue
                 n0 = int(np.searchsorted(t, ftc[k], side="left"))        # first chart bar after the candle closed
@@ -603,7 +607,8 @@ def run(chart: pd.DataFrame, tf: str, frames: dict, P: Params) -> Result:
             for dd, nm, ext, slvl, x0 in htf_arms.get(n, []):
                 if dd != dr[n]:
                     continue
-                ok = stt[n] == 2
+                sw_open = x0.value // 10 ** 6 + int(STEP["4h" if nm == "H4" else "2h"] / pd.Timedelta(milliseconds=1))   # sweeper candle open
+                ok = stt[n] == 2 and (not isn(cT[n])) and sw_open >= cT[n]     # same gate as the 4h chart: sweep AFTER the BOS
                 col = ("#089981" if dd == 1 else "#f23645") if ok else "#787b86"
                 sweep_lines.append(dict(x0=x0, x1=T[n], y=slvl, color=col, dash="solid" if ok else "dot", width=2))
                 sweep_lbls.append(dict(x=T[n], y=slvl, text=f"{nm} sweep" if ok else f"{nm} sweep · pre-BOS", color=col,
@@ -628,7 +633,7 @@ def run(chart: pd.DataFrame, tf: str, frames: dict, P: Params) -> Result:
     ent_rows = []
     if P.show_entries and tf in SESSION_TFS:
         import entries as EN
-        ents, skips = EN.find(chart, step_c, dr, stt, cT, refH_a, refL_a, sid_a, frames.get("4h"), rr=P.e_rr)
+        ents, skips = EN.find(chart, step_c, dr, stt, cT, refH_a, refL_a, sid_a, frames.get("4h"), rr=P.e_rr, sess_trig=P.e_sess)
         R.entries = ents
         R.stats = EN.daily_stats(ents, T)
         R.stats["breakdown"] = EN.breakdown(ents)
@@ -636,7 +641,7 @@ def run(chart: pd.DataFrame, tf: str, frames: dict, P: Params) -> Result:
         for m, lab in (("with", "WITH bias (the real rule)"), ("any", "bias ignored (both directions)"),
                        ("against", "AGAINST bias")):
             es_m = ents if m == "with" else EN.find(chart, step_c, dr, stt, cT, refH_a, refL_a, sid_a, frames.get("4h"),
-                                                    rr=P.e_rr, mode=m)[0]
+                                                    rr=P.e_rr, mode=m, sess_trig=P.e_sess)[0]
             gate.append(EN._row(lab, es_m))
         R.stats["gate"] = gate
         dk = EN.day_keys(T)
