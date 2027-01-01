@@ -51,7 +51,8 @@ def h4_events(frame: pd.DataFrame, t: np.ndarray, step_ms: int, h4_ms: int, exp_
                 continue
             wick = ((min(fo[k], fc[k]) - fl[k]) if d == -1 else (fh[k] - max(fo[k], fc[k]))) / rng if rng > 0 else 1.0
             out.setdefault(n0, []).append(dict(dir=d, ext=float(ext), lvl=float(lvl), open_ms=int(fopen[k]),
-                                               exp_ok=bool(wick <= exp_wick)))
+                                               exp_ok=bool(wick <= exp_wick),
+                                               c3_end=int(fclose[k] + h4_ms)))      # C1 = swept candle, C2 = sweeper, C3 = entry candle
     return out
 
 
@@ -76,7 +77,7 @@ def find(chart: pd.DataFrame, step: pd.Timedelta, dr, stt, cT, refH, refL, sid, 
     trig_log: list = []                  # (n, dir, kind)
     used = set()                         # (day, sid, dir): one entry per block
 
-    def add_arm(n, d, kind, ext, grade):
+    def add_arm(n, d, kind, ext, grade, end=None):
         if any(a["dir"] == d and a["kind"] == kind for a in arms):       # a setup of this kind is already waiting for its CISD
             trig_log.append((n, d, kind))
             return
@@ -84,7 +85,7 @@ def find(chart: pd.DataFrame, step: pd.Timedelta, dr, stt, cT, refH, refL, sid, 
             cisd = o[n] if c[n] > o[n] else (l[n] if _isn(bullRun) else bullRun)
         else:
             cisd = o[n] if c[n] < o[n] else (h[n] if _isn(bearRun) else bearRun)
-        arms.append(dict(dir=d, sw=n, ext=ext, cisd=cisd, kind=kind, grade=grade))
+        arms.append(dict(dir=d, sw=n, ext=ext, cisd=cisd, kind=kind, grade=grade, end=end))
         trig_log.append((n, d, kind))
 
     for n in range(N):
@@ -147,7 +148,7 @@ def find(chart: pd.DataFrame, step: pd.Timedelta, dr, stt, cT, refH, refL, sid, 
             if not ev["exp_ok"]:
                 skips.append(dict(i=n, dir=d, reason="H4 sweep, no expansion", y=ev["lvl"]))
                 continue
-            add_arm(n, d, "H4", ev["ext"], "A")
+            add_arm(n, d, "H4", ev["ext"], "A", end=ev["c3_end"])     # the H4 entry must happen inside C3
 
         # ---- arms: extend the extreme, expire, look for CISD
         solid = (not req_body) or (h[n] > l[n] and abs(c[n] - o[n]) / (h[n] - l[n]) >= 0.4)
@@ -156,9 +157,12 @@ def find(chart: pd.DataFrame, step: pd.Timedelta, dr, stt, cT, refH, refL, sid, 
             d = a["dir"]
             if n > a["sw"] or a["kind"] == "H4":
                 a["ext"] = max(a["ext"], h[n]) if d == -1 else min(a["ext"], l[n])
-            if n - a["sw"] > max_cisd or not allow[d]:
-                if n - a["sw"] > max_cisd and allow[d]:
-                    skips.append(dict(i=n, dir=d, reason="no CISD in time", y=float(a["cisd"])))
+            late = n - a["sw"] > max_cisd
+            c3_over = a.get("end") is not None and t[n] >= a["end"]          # the C3 candle (4h after the sweeper) is over
+            if late or c3_over or not allow[d]:
+                if (late or c3_over) and allow[d]:
+                    skips.append(dict(i=n, dir=d, reason="no CISD in C3" if a["kind"] == "H4" else "no CISD in time",
+                                      y=float(a["cisd"])))
                 continue
             hit = n > a["sw"] and solid and ((c[n] < a["cisd"] and c[n] < o[n]) if d == -1 else (c[n] > a["cisd"] and c[n] > o[n]))
             if not hit:
