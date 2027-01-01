@@ -64,6 +64,7 @@ class Params:
     show_pd: bool = False          # premium/discount levels 0 / 0.5 / 1 of the latest swing legs (pdzone.py)
     pd_left: int = 10
     pd_keep: int = 2
+    pd_h4_filter: bool = False     # H4 chart: a sweep only counts in premium (sell) / discount (buy) while levels exist
     pd_anchor: bool = True         # 0 / 1 on the lowest low / highest high of the leg (as TradingView draws them)
     pd_min_leg: float = None       # None = auto: 40 price points if price >= 100, else 0.5 % of price
     show_htf_sweep: bool = True    # reversal: a closed H4 / H2 candle sweeps the previous one -> 15m/30m CISD entry
@@ -438,6 +439,11 @@ def run(chart: pd.DataFrame, tf: str, frames: dict, P: Params) -> Result:
     sweep_lbls: list = []
     sweep_lines: list = []
     htf_lines: list = []
+    c_tags: dict = {}                            # 4h chart: bar index -> ["C1", "C2", "C3"] around each drawn sweep
+    pdc = None                                   # per-bar premium/discount leg (only for the H4 sweep filter)
+    if tf == "4h" and P.pd_h4_filter:
+        import pdzone as PZ
+        pdc = PZ.legs_on_bars(o, h, l, c, left=P.pd_left, min_leg=P.pd_min_leg, keep=P.pd_keep, anchor=P.pd_anchor)[1]
     lastMark = NAN
     drawn = NAN
     inv_line = inv_text = None
@@ -554,7 +560,16 @@ def run(chart: pd.DataFrame, tf: str, frames: dict, P: Params) -> Result:
             if lvl is not None:
                 txt = f"{nm} sweep" if confOk else f"{nm} sweep · pre-BOS"
                 col = col if confOk else "#787b86"
-                sweep_lines.append(dict(x0=T[n - 2], x1=T[n], y=lvl, color=col, dash="solid" if confOk else "dot", width=2))
+                wrong = False
+                if pdc is not None and not np.isnan(pdc["lo"][n - 2]):       # levels exist -> trend has stopped
+                    mid = (pdc["lo"][n - 2] + pdc["hi"][n - 2]) / 2          # leg known BEFORE the sweep candle
+                    wrong = (lvl <= mid) if dr[n] == -1 else (lvl >= mid)
+                    if wrong:
+                        txt, col = f"{nm} sweep · in {'discount' if dr[n] == -1 else 'premium'} (skipped)", "#787b86"
+                if tf == "4h" and confOk and not wrong:                      # C1 swept candle, C2 sweeper, C3 entry candle
+                    for k_, nm_c in ((n - 2, "C1"), (n - 1, "C2"), (n, "C3")):
+                        c_tags.setdefault(k_, []).append(nm_c)
+                sweep_lines.append(dict(x0=T[n - 2], x1=T[n], y=lvl, color=col, dash="solid" if confOk and not wrong else "dot", width=2))
                 sweep_lbls.append(dict(x=T[n], y=lvl, text=txt, color=col, bg=None, up=None, size=10, left=True))
 
         # --- sessions
@@ -685,11 +700,13 @@ def run(chart: pd.DataFrame, tf: str, frames: dict, P: Params) -> Result:
                                                          "bull" if zone.startswith("DISCOUNT") else "bear" if zone.startswith("PREMIUM") else "dim")], "dim"))
             R.pd = dict(legs=legs_v)
 
-    # --- C1..C6 tags on the 4h chart (position of the candle inside the 17:00 New York trading day)
+    # --- C1 / C2 / C3 tags on the 4h chart: C1 = candle whose high/low is swept, C2 = the sweeping candle,
+    #     C3 = the next candle (the entry candle on 15m / 30m).  Follows the sweep, not the clock.
     if P.show_entries and tf == "4h":
-        nyh = (T.tz_convert("America/New_York").hour.to_numpy() - 17) % 24 // 4 + 1
-        for n in range(max(N - 120, 0), N):
-            htf_lbl.append(dict(dir=0, x=T[n], y=l[n], text=f"C{int(nyh[n])}", color="#787b86", bg=None, up=True, size=9))
+        for k_, names in c_tags.items():
+            if k_ >= N - 120:
+                htf_lbl.append(dict(dir=0, x=T[k_], y=l[k_], text="/".join(sorted(set(names))), color="#787b86", bg=None,
+                                    up=True, size=9))
 
     hl = [x for hh_ in hist for x in hh_[0]]
     hb = [x for hh_ in hist for x in hh_[1]]
