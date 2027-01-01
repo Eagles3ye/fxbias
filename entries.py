@@ -57,7 +57,7 @@ def h4_events(frame: pd.DataFrame, t: np.ndarray, step_ms: int, h4_ms: int, exp_
 
 
 def find(chart: pd.DataFrame, step: pd.Timedelta, dr, stt, cT, refH, refL, sid, h4_frame, *,
-         rr=2.0, run_bars=4, poke=0.02, exp_wick=0.35, merge=16, max_cisd=8, req_body=True, sl_buf=0.0, mode="with"):
+         rr=2.0, run_bars=4, poke=0.02, exp_wick=0.35, merge=16, max_cisd=8, req_body=True, sl_buf=0.0, mode="with", sess_trig=False):
     """Returns (entries, skips). Arrays are per chart bar. sid: session id per bar (0 none, 1 Asia, 2 London, 3 NY)."""
     T = chart.index
     o, h, l, c = (chart[k].to_numpy(float) for k in ("open", "high", "low", "close"))
@@ -77,7 +77,7 @@ def find(chart: pd.DataFrame, step: pd.Timedelta, dr, stt, cT, refH, refL, sid, 
     trig_log: list = []                  # (n, dir, kind)
     used = set()                         # (day, sid, dir): one entry per block
 
-    def add_arm(n, d, kind, ext, grade, end=None):
+    def add_arm(n, d, kind, ext, grade, end=None, lim=None):
         if any(a["dir"] == d and a["kind"] == kind for a in arms):       # a setup of this kind is already waiting for its CISD
             trig_log.append((n, d, kind))
             return
@@ -85,7 +85,7 @@ def find(chart: pd.DataFrame, step: pd.Timedelta, dr, stt, cT, refH, refL, sid, 
             cisd = o[n] if c[n] > o[n] else (l[n] if _isn(bullRun) else bullRun)
         else:
             cisd = o[n] if c[n] < o[n] else (h[n] if _isn(bearRun) else bearRun)
-        arms.append(dict(dir=d, sw=n, ext=ext, cisd=cisd, kind=kind, grade=grade, end=end))
+        arms.append(dict(dir=d, sw=n, ext=ext, cisd=cisd, kind=kind, grade=grade, end=end, lim=lim))
         trig_log.append((n, d, kind))
 
     for n in range(N):
@@ -110,8 +110,8 @@ def find(chart: pd.DataFrame, step: pd.Timedelta, dr, stt, cT, refH, refL, sid, 
             allow = {-1: True, 1: True}
             gate_t = -1
 
-        # ---- session range sweep (run and reclaim)
-        for d, ref, other in ((-1, refH[n], refL[n]), (1, refL[n], refH[n])):
+        # ---- session range sweep (run and reclaim) -- OFF by default: entries follow the H4 sweep only
+        for d, ref, other in (((-1, refH[n], refL[n]), (1, refL[n], refH[n])) if sess_trig else ()):
             if _isn(ref):
                 continue
             beyond = h[n] > ref if d == -1 else l[n] < ref
@@ -148,13 +148,17 @@ def find(chart: pd.DataFrame, step: pd.Timedelta, dr, stt, cT, refH, refL, sid, 
             if not ev["exp_ok"]:
                 skips.append(dict(i=n, dir=d, reason="H4 sweep, no expansion", y=ev["lvl"]))
                 continue
-            add_arm(n, d, "H4", ev["ext"], "A", end=ev["c3_end"])     # the H4 entry must happen inside C3
+            add_arm(n, d, "H4", ev["ext"], "A", end=ev["c3_end"], lim=ev["ext"])     # the H4 entry must happen inside C3
 
         # ---- arms: extend the extreme, expire, look for CISD
         solid = (not req_body) or (h[n] > l[n] and abs(c[n] - o[n]) / (h[n] - l[n]) >= 0.4)
         keep = []
         for a in arms:
             d = a["dir"]
+            if a.get("lim") is not None and ((h[n] > a["lim"]) if d == -1 else (l[n] < a["lim"])):
+                if allow[d]:                                              # C3 took out the C2 extreme first: the sweep failed
+                    skips.append(dict(i=n, dir=d, reason="C3 took the C2 extreme", y=float(a["lim"])))
+                continue
             if n > a["sw"] or a["kind"] == "H4":
                 a["ext"] = max(a["ext"], h[n]) if d == -1 else min(a["ext"], l[n])
             late = n - a["sw"] > max_cisd
@@ -168,7 +172,7 @@ def find(chart: pd.DataFrame, step: pd.Timedelta, dr, stt, cT, refH, refL, sid, 
             if not hit:
                 keep.append(a)
                 continue
-            key = (days[n], int(sid[n]), d)
+            key = (days[n], int(sid[n]), d) if sess_trig else (a["sw"], d)
             if key in used:
                 continue
             kinds = {a["kind"]} | {k for (tn, td, k) in trig_log if td == d and n - tn <= merge}
@@ -182,7 +186,7 @@ def find(chart: pd.DataFrame, step: pd.Timedelta, dr, stt, cT, refH, refL, sid, 
             entries.append(dict(i=n, time=T[n], dir=d, grade=grade, kind="+".join(sorted(kinds)), entry=float(c[n]),
                                 sl=float(sl), tp=float(tp), sw=a["sw"], cisd=float(a["cisd"]), day=int(days[n]),
                                 sid=int(sid[n])))
-        arms = [a for a in keep if (days[n], int(sid[n]), a["dir"]) not in used]
+        arms = [a for a in keep if ((days[n], int(sid[n]), a["dir"]) if sess_trig else (a["sw"], a["dir"])) not in used]
 
     # ---- outcomes (SL checked first when both are inside one candle = conservative) and best excursion in R
     for e in entries:
