@@ -64,6 +64,7 @@ class Params:
     show_pd: bool = False          # premium/discount levels 0 / 0.5 / 1 of the latest swing legs (pdzone.py)
     pd_left: int = 10
     pd_keep: int = 2
+    pd_anchor: bool = True         # 0 / 1 on the lowest low / highest high of the leg (as TradingView draws them)
     pd_min_leg: float = None       # None = auto: 40 price points if price >= 100, else 0.5 % of price
     show_htf_sweep: bool = True    # reversal: a closed H4 / H2 candle sweeps the previous one -> 15m/30m CISD entry
     show_cont: bool = True         # continuation entries: break of a swing -> pullback sweep -> CISD (bias already confirmed)
@@ -664,7 +665,8 @@ def run(chart: pd.DataFrame, tf: str, frames: dict, P: Params) -> Result:
         pdf = chart if tf == "4h" else frames.get("4h")
         if pdf is not None and len(pdf) > P.pd_left + 5:
             legs_v, cur_pd = PZ.legs_on_bars(pdf["open"].to_numpy(float), pdf["high"].to_numpy(float), pdf["low"].to_numpy(float),
-                                              pdf["close"].to_numpy(float), left=P.pd_left, min_leg=P.pd_min_leg, keep=P.pd_keep)
+                                              pdf["close"].to_numpy(float), left=P.pd_left, min_leg=P.pd_min_leg, keep=P.pd_keep,
+                                              anchor=P.pd_anchor)
             fpd = lambda v: f"{v:,.2f}" if abs(v) >= 1000 else f"{v:.3f}" if abs(v) >= 10 else f"{v:.5f}"
             for gi, g in enumerate(legs_v):
                 latest = gi == len(legs_v) - 1
