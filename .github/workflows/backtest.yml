@@ -32,8 +32,10 @@ jobs:
       - name: Run backtest
         env:
           TWELVE_KEY: ${{ secrets.TWELVE_KEY }}
+        shell: bash
         run: |
-          python backtest.py "${{ inputs.symbol }}" "${{ inputs.timeframe }}" "${{ inputs.bars }}" "${{ inputs.bias }}" | tee result.txt
+          set -o pipefail
+          python backtest.py "${{ inputs.symbol }}" "${{ inputs.timeframe }}" "${{ inputs.bars }}" "${{ inputs.bias }}" 2>&1 | tee result.txt
           { echo '### Entry backtest: ${{ inputs.symbol }} ${{ inputs.timeframe }} (${{ inputs.bias }})'; echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
