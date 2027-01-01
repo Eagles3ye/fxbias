@@ -19,7 +19,7 @@ st.markdown(ui.CSS, unsafe_allow_html=True)
 
 TFS = ["15m", "30m", "2h", "4h", "1d", "1w", "1M"]
 TZS = ["Asia/Kolkata", "Asia/Dubai", "America/New_York", "UTC", "Europe/London", "Asia/Tokyo"]
-MARKETS = ["twelve:XAU/USD", "twelve:USD/CHF", "twelve:USD/JPY", "twelve:EUR/USD", "twelve:GBP/USD", "twelve:NZD/USD", "PAXGUSDT", "BTCUSDT", "ETHUSDT", "Custom…"]
+MARKETS = ["twelve:EUR/USD", "twelve:GBP/USD", "twelve:NZD/USD", "PAXGUSDT", "BTCUSDT", "ETHUSDT", "Custom…"]
 BOXC = {"ASIA": "#787b86", "LONDON": "#2962ff", "NEW YORK": "#089981"}
 DOTC = {"wick_hi": "#ff9800", "wick_lo": "#2962ff", "body_hi": "#9c27b0", "body_lo": "#089981"}
 
@@ -59,7 +59,7 @@ with c_sym:
 with c_tf:
     interval = st.segmented_control("Timeframe", TFS, default="30m", label_visibility="collapsed") or "30m"
 with c_bias:
-    bias_src = st.selectbox("Bias source", ["Daily / H4", "Weekly / Daily"], label_visibility="collapsed", help="HTF pair for the bias")
+    bias_src = st.selectbox("Bias source", ["Weekly / Daily", "Daily / H4"], label_visibility="collapsed", help="HTF pair for the bias")
 with c_btn:
     if st.button("↻ Refresh", width="stretch"):
         st.cache_data.clear()
@@ -76,6 +76,7 @@ with st.sidebar:
     right = st.number_input("Pivot right bars", 1, 20, 1)
     st.header("Show")
     show_labels = st.checkbox("Labels", True)
+    show_pd = st.checkbox("Premium / discount levels  (0, 0.5, 1)", False)
     show_entries = st.checkbox("Show entries  (SL/TP, C1–C6 tags, greyed setups)", True)
     show_bos = st.checkbox("BOS + invalidation lines", True)
     show_inv = show_bos
@@ -85,16 +86,16 @@ with st.sidebar:
     side_ext = st.checkbox("Extend session highs / lows across the chart", False, disabled=not side_on)
     st.header("H4 / H2 sweeps (30m / 15m chart)")
     show_htf_sweep = st.checkbox("H4 / H2 sweep markers", True)
-    htf_sources = tuple(st.multiselect("Candles that count as a sweep", ["H4", "H2"], default=["H4"]))
+    htf_sources = tuple(st.multiselect("Candles that count as a sweep", ["H4", "H2"], default=["H4", "H2"]))
     ny_clock = st.checkbox("Follow New York clock", False)
-    lon_only = st.checkbox("New York checks London only", False)
+    lon_only = st.checkbox("New York checks London only", True)
     tz = st.selectbox("Display timezone", TZS, index=0)
 
 P = be.Params(left=int(left), right=int(right), scan_bars=int(scan), show_labels=show_labels, show_lines=show_lines,
               show_bos=show_bos, show_inv=show_inv, show_wick=show_wick, show_body=show_body,
               show_sess=False, show_box=False, use_wd=bias_src == "Weekly / Daily", ny_clock=ny_clock,
               lon_only=lon_only, show_sess_inv=False, use_oc=use_oc, show_htf_sweep=show_htf_sweep,
-              htf_sources=htf_sources, show_entries=show_entries, tz=tz)
+              htf_sources=htf_sources, show_entries=show_entries, show_pd=show_pd, tz=tz)
 
 try:
     with st.spinner("Loading candles…"):
@@ -237,6 +238,17 @@ if R.stats and R.stats["total"]["n"]:
         st.markdown(f"**{tt['n']}** entries on **{tt['days_with_entries']}** of {tt['days_total']} days · "
                     f"**TP {tt['TP']}** · **SL {tt['SL']}** · running {tt['OPEN']} · win rate {wr}")
         st.dataframe(pd.DataFrame(R.stats["days"]).rename(columns={"day": "Day", "n": "Entries"}), hide_index=True, width="stretch")
+    with st.expander("Why so many SL?  win rate / average R at 1R, 1.5R, 2R, 3R"):
+        st.caption("win@2R = share of entries that reached +2R before the SL. avgR = expectancy per trade (a random entry is about -0.0R "
+                   "before costs, so a real edge shows as clearly positive).")
+        bd = R.stats["breakdown"]
+        for title, key in (("All entries", "all"), ("By grade", "grade"), ("By trigger", "trigger"), ("By session", "session"),
+                           ("By SL size", "sl_size"), ("By direction", "side")):
+            if key in bd and bd[key]:
+                st.markdown(f"**{title}**")
+                st.dataframe(pd.DataFrame(bd[key]), hide_index=True, width="stretch")
+        st.markdown("**Does the bias help?  (same triggers, different gate)**")
+        st.dataframe(pd.DataFrame(R.stats["gate"]), hide_index=True, width="stretch")
 elif R.stats is not None:
     st.caption("Entry stats: no entries on the loaded bars.")
 st.caption(f"{symbol} · {interval} · closed bars only · last closed bar {T[-1].tz_convert(tz):%d %b %Y %H:%M} ({tz}). "
