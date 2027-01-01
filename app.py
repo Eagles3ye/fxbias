@@ -77,6 +77,7 @@ with st.sidebar:
     st.header("Show")
     show_labels = st.checkbox("Labels", True)
     show_pd = st.checkbox("Premium / discount levels  (0, 0.5, 1)", False)
+    pd_anchor = st.checkbox("  ↳ 0 / 1 on the extreme low / high of the leg", True) if show_pd else True
     show_entries = st.checkbox("Show entries  (SL/TP, C1–C6 tags, greyed setups)", True)
     show_bos = st.checkbox("BOS + invalidation lines", True)
     show_inv = show_bos
@@ -95,7 +96,7 @@ P = be.Params(left=int(left), right=int(right), scan_bars=int(scan), show_labels
               show_bos=show_bos, show_inv=show_inv, show_wick=show_wick, show_body=show_body,
               show_sess=False, show_box=False, use_wd=bias_src == "Weekly / Daily", ny_clock=ny_clock,
               lon_only=lon_only, show_sess_inv=False, use_oc=use_oc, show_htf_sweep=show_htf_sweep,
-              htf_sources=htf_sources, show_entries=show_entries, show_pd=show_pd, tz=tz)
+              htf_sources=htf_sources, show_entries=show_entries, show_pd=show_pd, pd_anchor=pd_anchor, tz=tz)
 
 try:
     with st.spinner("Loading candles…"):
