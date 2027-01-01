@@ -56,7 +56,7 @@ def h4_events(frame: pd.DataFrame, t: np.ndarray, step_ms: int, h4_ms: int, exp_
 
 
 def find(chart: pd.DataFrame, step: pd.Timedelta, dr, stt, cT, refH, refL, sid, h4_frame, *,
-         rr=2.0, run_bars=4, poke=0.02, exp_wick=0.35, merge=16, max_cisd=8, req_body=True, sl_buf=0.0):
+         rr=2.0, run_bars=4, poke=0.02, exp_wick=0.35, merge=16, max_cisd=8, req_body=True, sl_buf=0.0, mode="with"):
     """Returns (entries, skips). Arrays are per chart bar. sid: session id per bar (0 none, 1 Asia, 2 London, 3 NY)."""
     T = chart.index
     o, h, l, c = (chart[k].to_numpy(float) for k in ("open", "high", "low", "close"))
@@ -99,8 +99,15 @@ def find(chart: pd.DataFrame, step: pd.Timedelta, dr, stt, cT, refH, refL, sid, 
             bearRun = o[n]
         if n > 0 and sid[n] != sid[n - 1]:
             run, dead = {-1: None, 1: None}, {-1: False, 1: False}
-        allow = {-1: stt[n] == 2 and dr[n] == -1, 1: stt[n] == 2 and dr[n] == 1}
-        conf_ok = (not _isn(cT[n])) and t[n] >= cT[n]
+        if mode == "with":                      # normal: in the confirmed bias direction
+            allow = {-1: stt[n] == 2 and dr[n] == -1, 1: stt[n] == 2 and dr[n] == 1}
+            gate_t = cT[n]
+        elif mode == "against":                 # diagnostic: only AGAINST the confirmed bias
+            allow = {-1: stt[n] == 2 and dr[n] == 1, 1: stt[n] == 2 and dr[n] == -1}
+            gate_t = cT[n]
+        else:                                   # diagnostic "any": ignore the bias completely
+            allow = {-1: True, 1: True}
+            gate_t = -1
 
         # ---- session range sweep (run and reclaim)
         for d, ref, other in ((-1, refH[n], refL[n]), (1, refL[n], refH[n])):
@@ -120,7 +127,7 @@ def find(chart: pd.DataFrame, step: pd.Timedelta, dr, stt, cT, refH, refL, sid, 
                     run[d] = None
                     depth = abs(r0["ext"] - ref)
                     span = abs(ref - other) if not _isn(other) else 0.0
-                    if allow[d] and t[r0["start"]] >= cT[n] and depth >= poke * span:
+                    if allow[d] and t[r0["start"]] >= gate_t and depth >= poke * span:
                         add_arm(n, d, "SESS", r0["ext"], "A" if nb == 1 else "B")
                     elif not allow[d]:
                         pass
@@ -135,7 +142,7 @@ def find(chart: pd.DataFrame, step: pd.Timedelta, dr, stt, cT, refH, refL, sid, 
         # ---- H4 candle sweep
         for ev in h4ev.get(n, []):
             d = ev["dir"]
-            if not allow[d] or ev["open_ms"] < cT[n]:
+            if not allow[d] or ev["open_ms"] < gate_t:
                 continue
             if not ev["exp_ok"]:
                 skips.append(dict(i=n, dir=d, reason="H4 sweep, no expansion", y=ev["lvl"]))
@@ -173,24 +180,23 @@ def find(chart: pd.DataFrame, step: pd.Timedelta, dr, stt, cT, refH, refL, sid, 
                                 sid=int(sid[n])))
         arms = [a for a in keep if (days[n], int(sid[n]), a["dir"]) not in used]
 
-    # ---- outcomes (SL checked first when both are inside one candle = conservative)
+    # ---- outcomes (SL checked first when both are inside one candle = conservative) and best excursion in R
     for e in entries:
         e["outcome"], e["exit_i"] = "OPEN", None
+        risk = abs(e["entry"] - e["sl"])
+        e["risk"], e["risk_pct"], mfe, stopped = risk, risk / e["entry"] * 100.0, 0.0, False
         for j in range(e["i"] + 1, N):
-            if e["dir"] == -1:
-                if h[j] >= e["sl"]:
+            sl_hit = h[j] >= e["sl"] if e["dir"] == -1 else l[j] <= e["sl"]
+            tp_hit = l[j] <= e["tp"] if e["dir"] == -1 else h[j] >= e["tp"]
+            if sl_hit:
+                if e["outcome"] == "OPEN":
                     e["outcome"], e["exit_i"] = "SL", j
-                    break
-                if l[j] <= e["tp"]:
-                    e["outcome"], e["exit_i"] = "TP", j
-                    break
-            else:
-                if l[j] <= e["sl"]:
-                    e["outcome"], e["exit_i"] = "SL", j
-                    break
-                if h[j] >= e["tp"]:
-                    e["outcome"], e["exit_i"] = "TP", j
-                    break
+                break
+            fav = (e["entry"] - l[j]) if e["dir"] == -1 else (h[j] - e["entry"])
+            mfe = max(mfe, fav / risk)
+            if tp_hit and e["outcome"] == "OPEN":
+                e["outcome"], e["exit_i"] = "TP", j
+        e["mfe"] = mfe
     return entries, skips
 
 
@@ -208,3 +214,33 @@ def daily_stats(entries: list, T: pd.DatetimeIndex) -> dict:
     tot["win_rate"] = (tot["TP"] / closed * 100.0) if closed else NAN
     tot["days_total"] = int(len(set(day_keys(T))))
     return dict(days=days, total=tot)
+
+
+RRS = (1.0, 1.5, 2.0, 3.0)
+SESS_NAME = {1: "Asia", 2: "London", 3: "New York", 0: "Off-session"}
+
+
+def _row(label, es):
+    n = len(es)
+    row = dict(group=label, n=n)
+    for r in RRS:
+        hit = sum(1 for x in es if x["mfe"] >= r) / n if n else NAN
+        row[f"win@{r:g}R"] = "-" if n == 0 else f"{hit * 100:.0f}%"
+        row[f"avgR@{r:g}"] = "-" if n == 0 else f"{hit * r - (1 - hit):+.2f}"
+    return row
+
+
+def breakdown(entries: list) -> dict:
+    """Where do the SLs come from?  Win rate at several targets, per grade / trigger / session / SL size."""
+    out = {"all": [_row("all entries", entries)]}
+    out["grade"] = [_row(g, [e for e in entries if e["grade"] == g]) for g in ("A+", "A", "B")]
+    out["trigger"] = [_row(k, [e for e in entries if e["kind"] == k]) for k in sorted({e["kind"] for e in entries})]
+    out["session"] = [_row(SESS_NAME[s], [e for e in entries if e["sid"] == s]) for s in sorted({e["sid"] for e in entries})]
+    if len(entries) >= 6:
+        rp = sorted(e["risk_pct"] for e in entries)
+        q1, q2 = rp[len(rp) // 3], rp[2 * len(rp) // 3]
+        out["sl_size"] = [_row(f"small SL (<= {q1:.2f}%)", [e for e in entries if e["risk_pct"] <= q1]),
+                          _row(f"medium SL (<= {q2:.2f}%)", [e for e in entries if q1 < e["risk_pct"] <= q2]),
+                          _row(f"large SL (> {q2:.2f}%)", [e for e in entries if e["risk_pct"] > q2])]
+    out["side"] = [_row("BUY", [e for e in entries if e["dir"] == 1]), _row("SELL", [e for e in entries if e["dir"] == -1])]
+    return out
